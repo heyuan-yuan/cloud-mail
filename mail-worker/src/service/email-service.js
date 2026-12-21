@@ -499,10 +499,11 @@ const emailService = {
 
 		const domain = emailUtils.getDomain(accountRow.email);
 		const resendToken = resendTokens[domain];
+		const brevoApiKey = c.env.brevo_api_key || c.env.BREVO_API_KEY || (resendToken?.startsWith('xkeysib-') ? resendToken : null);
 		const useCloudflareEmail = !!c.env.email;
 
 		//如果接收方存在站外邮箱，又没有发信服务
-		if (!useCloudflareEmail && !resendToken && !allInternal) {
+		if (!useCloudflareEmail && !resendToken && !brevoApiKey && !allInternal) {
 			throw new BizError(t('noSendProvider'));
 		}
 
@@ -556,7 +557,7 @@ const emailService = {
 
 		// sendParams 用于渠道请求，saveParams 保留保存记录所需的账号、权限和附件数据。
 		const context = {
-			separate, allInternal, useCloudflareEmail, resendToken, sendParams,
+			separate, allInternal, useCloudflareEmail, resendToken, brevoApiKey, sendParams,
 			saveParams: {
 				accountId, userId, name, subject, text, html,
 				sendEmail: accountRow.email,
@@ -571,6 +572,8 @@ const emailService = {
 		let deliveries;
 		if (allInternal) {
 			deliveries = this.sendInternal(c, context);
+		} else if (brevoApiKey) {
+			deliveries = this.sendBrevo(c, context);
 		} else if (useCloudflareEmail) {
 			deliveries = this.sendCloudflare(c, context);
 		} else {
@@ -737,7 +740,75 @@ const emailService = {
 		return emailResult;
 	},
 
-	// 附件已在 Resend 处理器中校验，批量接口为每位收件人构造独立邮件。
+	// Brevo 使用与 Resend 相同的附件校验；每位收件人构造独立邮件。
+	async *sendBrevo(c, { separate, brevoApiKey, sendParams, saveParams }) {
+		const provider = 'brevo';
+		if (separate) {
+			for (const recipientEmail of sendParams.toEmail) {
+				const result = await this.sendByBrevo(brevoApiKey, { ...sendParams, toEmail: [recipientEmail] });
+				if (result.error) {
+					throw new BizError(result.error.message);
+				}
+				yield { recipientEmail, provider, providerMessageId: result.data.id, emailData: { ...saveParams, recipient: [recipientEmail] } };
+			}
+		} else {
+			const result = await this.sendBatchByBrevo(brevoApiKey, sendParams);
+			if (result.error) {
+				throw new BizError(result.error.message);
+			}
+			for (const [index, recipientEmail] of sendParams.toEmail.entries()) {
+				yield { recipientEmail, provider, providerMessageId: result.data[index]?.id, emailData: saveParams };
+			}
+		}
+	},
+
+	async sendBatchByBrevo(brevoApiKey, params) {
+		const data = [];
+		for (const recipientEmail of params.toEmail) {
+			const result = await this.sendByBrevo(brevoApiKey, { ...params, toEmail: [recipientEmail] });
+			if (result.error) {
+				return result;
+			}
+			data.push(result.data);
+		}
+		return { data };
+	},
+
+	async sendByBrevo(brevoApiKey, params) {
+		const recipients = emails => (emails || []).map(email => ({ email }));
+		const payload = {
+			sender: { name: params.name || undefined, email: params.accountEmail },
+			to: recipients(params.toEmail),
+			subject: params.subject
+		};
+		if (params.ccEmail?.length > 0) payload.cc = recipients(params.ccEmail);
+		if (params.bccEmail?.length > 0) payload.bcc = recipients(params.bccEmail);
+		if (params.text) payload.textContent = params.text;
+		if (params.html) payload.htmlContent = params.html;
+		if (!payload.textContent && !payload.htmlContent) payload.textContent = ' ';
+		const attachments = await this.toResendAttachments(params.attachments);
+		if (attachments.length > 0) {
+			payload.attachment = attachments.map(item => ({ name: item.filename || item.name || 'attachment', content: item.content }));
+		}
+		if (params.sendType === 'reply' && params.messageId) {
+			payload.headers = { 'in-reply-to': params.messageId, references: params.messageId };
+		}
+		try {
+			const response = await fetch('https://api.brevo.com/v3/smtp/email', {
+				method: 'POST',
+				headers: { accept: 'application/json', 'api-key': brevoApiKey, 'content-type': 'application/json' },
+				body: JSON.stringify(payload)
+			});
+			const result = await response.json().catch(() => ({}));
+			if (!response.ok) {
+				return { error: { message: result.message || ('Brevo send failed: HTTP ' + response.status) } };
+			}
+			return { data: { id: result.messageId } };
+		} catch (error) {
+			return { error: { message: error.message } };
+		}
+	},
+
 	async sendBatchByResend(resendToken, params) {
 		const resend = new Resend(resendToken);
 		const sendForm = {

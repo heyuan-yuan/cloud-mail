@@ -31,6 +31,7 @@ binding = "ai"
 [vars]
 domain = ["huuhuhu.eu.org"]
 admin = "admin@huuhuhu.eu.org"
+# Secrets (set in Cloudflare dashboard, never commit values): jwt_secret, password, brevo_api_key
 
 [assets]
 binding = "assets"
