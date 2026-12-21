@@ -744,8 +744,8 @@ const emailService = {
 	async *sendBrevo(c, { separate, brevoApiKey, sendParams, saveParams }) {
 		const provider = 'brevo';
 		if (separate) {
-			for (const recipientEmail of sendParams.toEmail) {
-				const result = await this.sendByBrevo(brevoApiKey, { ...sendParams, toEmail: [recipientEmail] });
+			for (const recipientEmail of sendParams.receiveEmail) {
+				const result = await this.sendByBrevo(brevoApiKey, { ...sendParams, receiveEmail: [recipientEmail] });
 				if (result.error) {
 					throw new BizError(result.error.message);
 				}
@@ -756,7 +756,7 @@ const emailService = {
 			if (result.error) {
 				throw new BizError(result.error.message);
 			}
-			for (const [index, recipientEmail] of sendParams.toEmail.entries()) {
+			for (const [index, recipientEmail] of sendParams.receiveEmail.entries()) {
 				yield { recipientEmail, provider, providerMessageId: result.data[index]?.id, emailData: saveParams };
 			}
 		}
@@ -764,8 +764,8 @@ const emailService = {
 
 	async sendBatchByBrevo(brevoApiKey, params) {
 		const data = [];
-		for (const recipientEmail of params.toEmail) {
-			const result = await this.sendByBrevo(brevoApiKey, { ...params, toEmail: [recipientEmail] });
+		for (const recipientEmail of params.receiveEmail) {
+			const result = await this.sendByBrevo(brevoApiKey, { ...params, receiveEmail: [recipientEmail] });
 			if (result.error) {
 				return result;
 			}
@@ -778,7 +778,7 @@ const emailService = {
 		const recipients = emails => (emails || []).map(email => ({ email }));
 		const payload = {
 			sender: { name: params.name || undefined, email: params.accountEmail },
-			to: recipients(params.toEmail),
+			to: recipients(params.receiveEmail),
 			subject: params.subject
 		};
 		if (params.ccEmail?.length > 0) payload.cc = recipients(params.ccEmail);
