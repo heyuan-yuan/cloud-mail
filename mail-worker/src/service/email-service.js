@@ -568,7 +568,7 @@ const emailService = {
 			}
 		};
 
-		// 全部站内收件人走本地投递；存在站外收件人时优先 CF，其次 Resend。
+		// 全部站内收件人走本地投递；存在站外收件人时优先 Brevo，其次 CF，最后 Resend。
 		let deliveries;
 		if (allInternal) {
 			deliveries = this.sendInternal(c, context);
@@ -740,38 +740,27 @@ const emailService = {
 		return emailResult;
 	},
 
-	// Brevo 使用与 Resend 相同的附件校验；每位收件人构造独立邮件。
+	// Brevo 与 Resend/Cloudflare 使用相同的投递协议：成功时保存发件记录并 yield { emails }，失败时 yield { error }。
 	async *sendBrevo(c, { separate, brevoApiKey, sendParams, saveParams }) {
-		const provider = 'brevo';
 		if (separate) {
 			for (const recipientEmail of sendParams.receiveEmail) {
 				const result = await this.sendByBrevo(brevoApiKey, { ...sendParams, receiveEmail: [recipientEmail] });
 				if (result.error) {
-					throw new BizError(result.error.message);
+					yield { error: result.error };
+					return;
 				}
-				yield { recipientEmail, provider, providerMessageId: result.data.id, emailData: { ...saveParams, recipient: [recipientEmail] } };
+				const emailResult = await this.saveSentEmail(c, { ...saveParams, receiveEmail: [recipientEmail], providerId: result.data.id });
+				yield { emails: [emailResult] };
 			}
-		} else {
-			const result = await this.sendBatchByBrevo(brevoApiKey, sendParams);
-			if (result.error) {
-				throw new BizError(result.error.message);
-			}
-			for (const [index, recipientEmail] of sendParams.receiveEmail.entries()) {
-				yield { recipientEmail, provider, providerMessageId: result.data[index]?.id, emailData: saveParams };
-			}
+			return;
 		}
-	},
-
-	async sendBatchByBrevo(brevoApiKey, params) {
-		const data = [];
-		for (const recipientEmail of params.receiveEmail) {
-			const result = await this.sendByBrevo(brevoApiKey, { ...params, receiveEmail: [recipientEmail] });
-			if (result.error) {
-				return result;
-			}
-			data.push(result.data);
+		const result = await this.sendByBrevo(brevoApiKey, sendParams);
+		if (result.error) {
+			yield { error: result.error };
+			return;
 		}
-		return { data };
+		const emailResult = await this.saveSentEmail(c, { ...saveParams, receiveEmail: sendParams.receiveEmail, providerId: result.data.id });
+		yield { emails: [emailResult] };
 	},
 
 	async sendByBrevo(brevoApiKey, params) {
